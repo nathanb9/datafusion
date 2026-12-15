@@ -1,20 +1,7 @@
-<!---
-  Licensed to the Apache Software Foundation (ASF) under one
-  or more contributor license agreements.  See the NOTICE file
-  distributed with this work for additional information
-  regarding copyright ownership.  The ASF licenses this file
-  to you under the Apache License, Version 2.0 (the
-  "License"); you may not use this file except in compliance
-  with the License.  You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-  Unless required by applicable law or agreed to in writing,
-  software distributed under the License is distributed on an
-  "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
-  KIND, either express or implied.  See the License for the
-  specific language governing permissions and limitations
-  under the License.
+<!--
+SPDX-License-Identifier: Apache-2.0
+SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
+SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 -->
 
 # Community Communication
@@ -44,7 +31,7 @@ all technical designs are recorded and formalized in GitHub issues.
 
 Historically, the most active discussion forum has been the [Arrow Rust Discord
 server][discord-link] which has specific channels for Arrow, DataFusion, and
-DataFusion subprojects such as Ballista, Comet, Python, etc.
+DataFusion subprojects such as Ballista, Comet, Java, Python, etc.
 DataFusion specific channels are prefixed with the `#datafusion-` tag.
 We recommend new users join this server for real-time discussions with the community.
 
@@ -67,6 +54,15 @@ In Slack, we use these channels:
 - `#datafusion-ballista`
 - `#datafusion-comet`
 - `#datafusion-python`
+
+## Weekly Video Call Syncs
+
+The DataFusion community also holds a weekly video call sync for real-time
+discussion and coordination. You can join the meeting using the Google Meet
+link below, and use the shared meeting document for agenda items and notes:
+
+- [Video call link](https://meet.google.com/nfg-eviu-qrm)
+- [Meeting details and notes](https://docs.google.com/document/d/1NBpkIAuU7O9h8Br5CbFksDhX-L9TyO9wmGLPMe0Plc8)
 
 ### Job Board
 

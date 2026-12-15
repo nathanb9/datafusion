@@ -1,20 +1,7 @@
-<!---
-  Licensed to the Apache Software Foundation (ASF) under one
-  or more contributor license agreements.  See the NOTICE file
-  distributed with this work for additional information
-  regarding copyright ownership.  The ASF licenses this file
-  to you under the Apache License, Version 2.0 (the
-  "License"); you may not use this file except in compliance
-  with the License.  You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-  Unless required by applicable law or agreed to in writing,
-  software distributed under the License is distributed on an
-  "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
-  KIND, either express or implied.  See the License for the
-  specific language governing permissions and limitations
-  under the License.
+<!--
+SPDX-License-Identifier: Apache-2.0
+SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
+SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 -->
 
 # CLI Specific Functions
@@ -81,6 +68,70 @@ the meaning of these fields.
 
 [`page index`]: https://github.com/apache/parquet-format/blob/master/PageIndex.md
 
+## `parquet_file_metadata`
+
+The `parquet_file_metadata` table function returns one row with the file level
+metadata stored in the footer of a parquet file, such as the writer and the
+key-value metadata.
+
+```sql
+> SELECT created_by, num_rows, num_row_groups, key_value_metadata, footer_length
+  FROM parquet_file_metadata('int32_with_null_pages.parquet');
++-------------------------------------------------------------------------------------+----------+----------------+------------------------------+---------------+
+| created_by                                                                          | num_rows | num_row_groups | key_value_metadata           | footer_length |
++-------------------------------------------------------------------------------------+----------+----------------+------------------------------+---------------+
+| parquet-mr version 1.13.0-SNAPSHOT (build 433de8df33fcf31927f7b51456be9f53e64d48b9) | 1000     | 1              | {writer.model.name: example} | 273           |
++-------------------------------------------------------------------------------------+----------+----------------+------------------------------+---------------+
+```
+
+The columns of the returned table are:
+
+| column_name        | data_type       | Description                                                                             |
+| ------------------ | --------------- | --------------------------------------------------------------------------------------- |
+| filename           | Utf8            | Name of the file                                                                        |
+| created_by         | Utf8            | Application that wrote the file, if stored                                              |
+| version            | Int64           | Version of the parquet format used to write the file                                    |
+| num_rows           | Int64           | Total number of rows in the file                                                        |
+| num_row_groups     | Int64           | Number of row groups in the file                                                        |
+| key_value_metadata | Map(Utf8, Utf8) | Application defined key-value metadata (e.g. `key_value_metadata['ARROW:schema']`)      |
+| footer_length      | Int64           | Size in bytes of the footer: the encoded file metadata plus the 8 byte length and magic |
+
+## `parquet_page_index`
+
+The `parquet_page_index` table function returns one row for each data page in
+the [`page index`] of a parquet file, combining the page location from the
+offset index with the page statistics from the column index. Files written
+without a page index return no rows.
+
+```sql
+> SELECT page_ordinal, first_row_index, compressed_page_size, min_value, max_value, null_count
+  FROM parquet_page_index('int32_with_null_pages.parquet')
+  LIMIT 4;
++--------------+-----------------+----------------------+-------------+------------+------------+
+| page_ordinal | first_row_index | compressed_page_size | min_value   | max_value  | null_count |
++--------------+-----------------+----------------------+-------------+------------+------------+
+| 0            | 0               | 415                  | -2135807632 | 2144701119 | 8          |
+| 1            | 100             | 220                  | -2104090659 | 1745329571 | 55         |
+| 2            | 200             | 31                   | NULL        | NULL       | 100        |
+| 3            | 300             | 228                  | -2116849709 | 2077105757 | 52         |
++--------------+-----------------+----------------------+-------------+------------+------------+
+```
+
+The columns of the returned table are:
+
+| column_name          | data_type | Description                                                                    |
+| -------------------- | --------- | ------------------------------------------------------------------------------ |
+| filename             | Utf8      | Name of the file                                                               |
+| row_group_id         | Int64     | Row group index the page belongs to                                            |
+| column_id            | Int64     | ID of the column the page belongs to                                           |
+| page_ordinal         | Int64     | Index of the page within its column chunk                                      |
+| first_row_index      | Int64     | Index within the row group of the first row in the page                        |
+| offset               | Int64     | Offset in the file of the page                                                 |
+| compressed_page_size | Int64     | Size in bytes of the page, including its header                                |
+| min_value            | Utf8      | The minimum value of the page, if stored in the column index, cast to a string |
+| max_value            | Utf8      | The maximum value of the page, if stored in the column index, cast to a string |
+| null_count           | Int64     | Number of null values in the page, if stored in the column index               |
+
 ## `metadata_cache`
 
 The `metadata_cache` function shows information about the default File Metadata Cache that is used by the
@@ -100,15 +151,15 @@ You can inspect the metadata cache by querying the `metadata_cache` function:
 
 ```sql
 > select * from metadata_cache();
-+----------------------------------------------------+---------------------+-----------------+---------------------------------------+---------+---------------------+------+------------------+
-| path                                               | file_modified       | file_size_bytes | e_tag                                 | version | metadata_size_bytes | hits | extra            |
-+----------------------------------------------------+---------------------+-----------------+---------------------------------------+---------+---------------------+------+------------------+
-| hits_compatible/athena_partitioned/hits_61.parquet | 2022-07-03T15:40:34 | 117270944       | "5db11cad1ca0d80d748fc92c914b010a-6"  | NULL    | 212949              | 0    | page_index=false |
-| hits_compatible/athena_partitioned/hits_32.parquet | 2022-07-03T15:37:17 | 94506004        | "2f7db49a9fe242179590b615b94a39d2-5"  | NULL    | 278157              | 0    | page_index=false |
-| hits_compatible/athena_partitioned/hits_40.parquet | 2022-07-03T15:38:07 | 142508647       | "9e5852b45a469d5a05bf270a286eab8a-8"  | NULL    | 212917              | 0    | page_index=false |
-| hits_compatible/athena_partitioned/hits_93.parquet | 2022-07-03T15:44:07 | 127987774       | "751100bf0dac7d489b9836abf3108b99-7"  | NULL    | 278318              | 0    | page_index=false |
-| .                                                                                                                                                                                            |
-+----------------------------------------------------+---------------------+-----------------+---------------------------------------+---------+---------------------+------+------------------+
++----------------------------------+----------------------------------------------------+---------------------+-----------------+---------------------------------------+---------+---------------------+------+------------------+
+| object_store_url                 | path                                               | file_modified       | file_size_bytes | e_tag                                 | version | metadata_size_bytes | hits | extra            |
++----------------------------------+----------------------------------------------------+---------------------+-----------------+---------------------------------------+---------+---------------------+------+------------------+
+| s3://clickhouse-public-datasets/ | hits_compatible/athena_partitioned/hits_61.parquet | 2022-07-03T15:40:34 | 117270944       | "5db11cad1ca0d80d748fc92c914b010a-6"  | NULL    | 212949              | 0    | page_index=false |
+| s3://clickhouse-public-datasets/ | hits_compatible/athena_partitioned/hits_32.parquet | 2022-07-03T15:37:17 | 94506004        | "2f7db49a9fe242179590b615b94a39d2-5"  | NULL    | 278157              | 0    | page_index=false |
+| s3://clickhouse-public-datasets/ | hits_compatible/athena_partitioned/hits_40.parquet | 2022-07-03T15:38:07 | 142508647       | "9e5852b45a469d5a05bf270a286eab8a-8"  | NULL    | 212917              | 0    | page_index=false |
+| s3://clickhouse-public-datasets/ | hits_compatible/athena_partitioned/hits_93.parquet | 2022-07-03T15:44:07 | 127987774       | "751100bf0dac7d489b9836abf3108b99-7"  | NULL    | 278318              | 0    | page_index=false |
+| .                                                                                                                                                                                                                               |
++----------------------------------+----------------------------------------------------+---------------------+-----------------+---------------------------------------+---------+---------------------+------+------------------+
 ```
 
 Since `metadata_cache` is a normal table function, you can use it in most places you can use
@@ -129,6 +180,7 @@ The columns of the returned table are:
 
 | column_name         | data_type | Description                                                                               |
 | ------------------- | --------- | ----------------------------------------------------------------------------------------- |
+| object_store_url    | Utf8      | URL of the object store holding the file (scheme and authority, e.g. `s3://bucket/`)      |
 | path                | Utf8      | File path relative to the object store / filesystem root                                  |
 | file_modified       | Timestamp | Last modified time of the file                                                            |
 | file_size_bytes     | UInt64    | Size of the file in bytes                                                                 |
@@ -168,6 +220,7 @@ The columns of the returned table are:
 | num_rows              | Utf8      | Number of rows in the table                                                  |
 | num_columns           | UInt64    | Number of columns in the table                                               |
 | table_size_bytes      | Utf8      | Size of the table, in bytes                                                  |
+| hits                  | UInt64    | Number of times the cached file statistics has been accessed                 |
 | statistics_size_bytes | UInt64    | Size of the cached statistics in memory                                      |
 
 ## `list_files_cache`
@@ -200,13 +253,15 @@ location 's3://overturemaps-us-west-2/release/2025-12-17.0/theme=base/type=infra
 ```
 
 The columns of the returned table are:
-| column_name | data_type | Description |
-| ------------------- | ------------ | ----------------------------------------------------------------------------------------- |
-| table | Utf8 | Name of the table |
-| path | Utf8 | File path relative to the object store / filesystem root |
-| metadata_size_bytes | UInt64 | Size of the cached metadata in memory (not its thrift encoded form) |
-| expires_in | Duration(ms) | Last modified time of the file |
-| metadata_list | List(Struct) | List of metadatas, one for each file under the path. |
+
+| column_name         | data_type    | Description                                                         |
+| ------------------- | ------------ | ------------------------------------------------------------------- |
+| table               | Utf8         | Name of the table                                                   |
+| path                | Utf8         | File path relative to the object store / filesystem root            |
+| metadata_size_bytes | UInt64       | Size of the cached metadata in memory (not its thrift encoded form) |
+| expires_in          | Duration(ms) | Last modified time of the file                                      |
+| hits                | UInt64       | Number of times the cached metadata has been accessed               |
+| metadata_list       | List(Struct) | List of metadatas, one for each file under the path.                |
 
 A metadata struct in the metadata_list contains the following fields:
 

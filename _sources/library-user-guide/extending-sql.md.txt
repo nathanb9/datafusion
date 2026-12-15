@@ -1,20 +1,7 @@
-<!---
-  Licensed to the Apache Software Foundation (ASF) under one
-  or more contributor license agreements.  See the NOTICE file
-  distributed with this work for additional information
-  regarding copyright ownership.  The ASF licenses this file
-  to you under the Apache License, Version 2.0 (the
-  "License"); you may not use this file except in compliance
-  with the License.  You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-  Unless required by applicable law or agreed to in writing,
-  software distributed under the License is distributed on an
-  "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
-  KIND, either express or implied.  See the License for the
-  specific language governing permissions and limitations
-  under the License.
+<!--
+SPDX-License-Identifier: Apache-2.0
+SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
+SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 -->
 
 # Extending SQL Syntax
@@ -158,7 +145,7 @@ when you need to support SQL types that aren't natively recognized.
 
 ```rust
 # use std::sync::Arc;
-# use arrow::datatypes::{DataType, TimeUnit};
+# use arrow::datatypes::{DataType, FieldRef, TimeUnit};
 # use datafusion::error::Result;
 # use datafusion::prelude::*;
 # use datafusion::execution::SessionStateBuilder;
@@ -169,9 +156,9 @@ use datafusion_expr::planner::TypePlanner;
 struct MyTypePlanner;
 
 impl TypePlanner for MyTypePlanner {
-    fn plan_type(&self, sql_type: &ast::DataType) -> Result<Option<DataType>> {
+    fn plan_type_field(&self, sql_type: &ast::DataType) -> Result<Option<FieldRef>> {
         match sql_type {
-            // Map DATETIME(precision) to Arrow Timestamp
+            // Map DATETIME(precision) to Arrow Timestamp (this is also the default behavior)
             ast::DataType::Datetime(precision) => {
                 let time_unit = match precision {
                     Some(0) => TimeUnit::Second,
@@ -180,7 +167,9 @@ impl TypePlanner for MyTypePlanner {
                     None | Some(9) => TimeUnit::Nanosecond,
                     _ => return Ok(None), // Let default handling take over
                 };
-                Ok(Some(DataType::Timestamp(time_unit, None)))
+                Ok(Some(
+                    DataType::Timestamp(time_unit, None).into_nullable_field_ref()
+                ))
             }
             _ => Ok(None), // Return None for types we don't handle
         }
@@ -202,6 +191,49 @@ async fn main() -> Result<()> {
 }
 ```
 
+#### Example: Supporting the UUID Type
+
+```rust
+# use std::sync::Arc;
+# use arrow::datatypes::{DataType, FieldRef, TimeUnit};
+# use datafusion::error::Result;
+# use datafusion::prelude::*;
+# use datafusion::execution::SessionStateBuilder;
+use datafusion_expr::planner::TypePlanner;
+# use sqlparser::ast;
+
+#[derive(Debug)]
+struct MyTypePlanner;
+
+impl TypePlanner for MyTypePlanner {
+    fn plan_type_field(&self, sql_type: &ast::DataType) -> Result<Option<FieldRef>> {
+        match sql_type {
+            sqlparser::ast::DataType::Uuid => Ok(Some(Arc::new(
+                Field::new("", DataType::FixedSizeBinary(16), true).with_metadata(
+                    [("ARROW:extension:name".to_string(), "arrow.uuid".to_string())]
+                        .into(),
+                ),
+            ))),
+            _ => Ok(None),
+        }
+    }
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let state = SessionStateBuilder::new()
+        .with_default_features()
+        .with_type_planner(Arc::new(MyTypePlanner))
+        .build();
+
+    let ctx = SessionContext::new_with_state(state);
+
+    // Now UUID type is recognized
+    ctx.sql("CREATE TABLE idx (uuid UUID)").await?;
+    Ok(())
+}
+```
+
 For more details, see the [TypePlanner API documentation].
 
 ### RelationPlanner: Custom FROM Clause Elements
@@ -219,14 +251,37 @@ enables you to implement SQL constructs like:
 When implementing [`RelationPlanner`], you receive a [`RelationPlannerContext`] that
 provides utilities for planning:
 
-| Method                      | Purpose                                         |
-| --------------------------- | ----------------------------------------------- |
-| `plan(relation)`            | Recursively plan a nested relation              |
-| `sql_to_expr(expr, schema)` | Convert SQL expression to DataFusion Expr       |
-| `context_provider()`        | Access session configuration, tables, functions |
+| Method                      | Purpose                                          |
+| --------------------------- | ------------------------------------------------ |
+| `plan(relation)`            | Recursively plan a nested relation               |
+| `get_cte(name)`             | Look up a CTE visible in the current query scope |
+| `sql_to_expr(expr, schema)` | Convert SQL expression to DataFusion Expr        |
+| `context_provider()`        | Access session configuration, tables, functions  |
 
 See the [RelationPlanner API documentation] for additional methods like
 `normalize_ident()` and `object_name_to_table_reference()`.
+
+Relation planners are called before DataFusion's built-in CTE and catalog lookup.
+If your planner recognizes ordinary relations by name, check `get_cte()` after
+determining the relation is an ordinary name that your planner would otherwise
+handle. Deliberately reserved names and custom syntax can keep their existing
+precedence. Return `RelationPlanning::Original` when a CTE is visible so the
+next planner can handle the relation. When every ordinary name-based planner in
+the chain performs this check, planning reaches DataFusion's built-in CTE
+resolution. Normalize the parsed name first so the lookup follows DataFusion's
+existing name matching. Only do this for a table without function arguments: a
+CTE named `numbers` shadows `numbers`, but it does not shadow a call such as
+`numbers(10)`.
+
+```rust
+// Run this after recognizing `relation` as an ordinary name handled here.
+if let TableFactor::Table { name, args: None, .. } = &relation {
+    let table_ref = ctx.object_name_to_table_reference(name.clone())?;
+    if ctx.get_cte(&table_ref).is_some() {
+        return Ok(RelationPlanning::Original(Box::new(relation)));
+    }
+}
+```
 
 #### Implementation Strategies
 
