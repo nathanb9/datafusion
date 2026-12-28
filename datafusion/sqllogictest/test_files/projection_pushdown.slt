@@ -3489,5 +3489,26 @@ physical_plan
 statement ok
 RESET datafusion.optimizer.enable_leaf_expression_pushdown;
 
+# A join can give two columns the same name. The window must keep the one the
+# query selected.
+statement ok
+CREATE TABLE window_join_left(id INT, s STRUCT<x INT>) AS VALUES (1, {x: 10}), (2, {x: 20});
+
+statement ok
+CREATE TABLE window_join_right(id INT, s STRUCT<x INT>) AS VALUES (1, {x: 91}), (2, {x: 92});
+
+query ?I rowsort
+SELECT s, sum(s['x']) OVER ()
+FROM (SELECT l.id, r.s FROM window_join_left l JOIN window_join_right r ON l.id = r.id) q;
+----
+{x: 91} 183
+{x: 92} 183
+
+statement ok
+DROP TABLE window_join_left;
+
+statement ok
+DROP TABLE window_join_right;
+
 statement ok
 SET datafusion.execution.target_partitions = 4;

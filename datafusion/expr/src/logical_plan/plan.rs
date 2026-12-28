@@ -3108,7 +3108,10 @@ impl Window {
         let mut new_dependencies = window_expr
             .iter()
             .enumerate()
-            .filter_map(|(idx, expr)| {
+            .filter_map(|(idx, mut expr)| {
+                while let Expr::Alias(alias) = expr {
+                    expr = &alias.expr;
+                }
                 let Expr::WindowFunction(window_fun) = expr else {
                     return None;
                 };

@@ -1081,6 +1081,7 @@ mod tests {
     use datafusion_functions_aggregate::count::count_udaf;
     use datafusion_functions_aggregate::expr_fn::{count, max, min};
     use datafusion_functions_aggregate::min_max::max_udaf;
+    use datafusion_functions_window::expr_fn::row_number;
 
     macro_rules! assert_optimized_plan_equal {
         (
@@ -1329,6 +1330,24 @@ mod tests {
         fn fmt_for_explain(&self, f: &mut Formatter) -> std::fmt::Result {
             write!(f, "OpaqueRequirementsUserDefined")
         }
+    }
+
+    #[test]
+    fn aliased_row_number_determines_group_columns() -> Result<()> {
+        let plan = LogicalPlanBuilder::from(test_table_scan()?)
+            .window(vec![row_number().alias("rn")])?
+            .aggregate(vec![col("rn"), col("a")], Vec::<Expr>::new())?
+            .project(vec![col("rn")])?
+            .build()?;
+
+        assert_optimized_plan_equal!(
+            plan,
+            @r"
+        Aggregate: groupBy=[[rn]], aggr=[[]]
+          WindowAggr: windowExpr=[[row_number() ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING AS rn]]
+            TableScan: test projection=[]
+        "
+        )
     }
 
     /// `project_schema_by_indices` must produce exactly the schema that

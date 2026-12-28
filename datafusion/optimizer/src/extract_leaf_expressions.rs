@@ -260,8 +260,9 @@ fn extract_from_plan(
     plan: LogicalPlan,
     alias_generator: &Arc<AliasGenerator>,
 ) -> Result<Transformed<LogicalPlan>> {
-    // Only extract from plan types whose output schema is predictable after
-    // expression rewriting.
+    // Only extract from plan types that keep their output schema after the
+    // rewrite. A window names columns after its expressions, so its names are
+    // restored below.
     if !matches!(
         &plan,
         LogicalPlan::Aggregate(_)
@@ -881,9 +882,9 @@ impl OptimizerRule for PushDownLeafProjections {
             return Ok(Transformed::no(plan));
         }
         let alias_generator = config.alias_generator();
-        // A window caches the order of its input columns, and pushing the
-        // projection below it can change that order. Push it from here, so
-        // that the window is rebuilt from the final order.
+        // A window caches its input's columns. In plans with subqueries the
+        // optimizer does not refresh a parent's schema when a child changes, so
+        // push from the window and rebuild it here.
         if let LogicalPlan::Window(window) = &plan {
             return match try_push_input(&window.input, alias_generator)? {
                 Some(input) => plan
