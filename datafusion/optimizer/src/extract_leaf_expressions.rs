@@ -1218,6 +1218,9 @@ fn split_and_push_projection(
     // `__datafusion_extracted_1`) that a qualified/ordered comparison would
     // spuriously treat as drift, stacking redundant recovery projections.
     //
+    // A set also collapses columns that share a name, such as `a.s` and `b.s`
+    // after a join, so the number of columns must match too.
+    //
     // A name comparison alone is not sufficient. A name says nothing about the
     // *value* behind it. Take the projection
     // `(- t.a) AS a, t.s, get_field(t.s, "b") AS __datafusion_extracted_1`. When
@@ -1243,7 +1246,9 @@ fn split_and_push_projection(
     let computes_a_value = recovery_exprs
         .iter()
         .any(|expr| passthrough_column(expr).is_none());
-    let needs_recovery = base_names != original_names || computes_a_value;
+    let needs_recovery = base_names != original_names
+        || base_plan.schema().fields().len() != original_schema.fields().len()
+        || computes_a_value;
 
     // Wrap with recovery projection if the output schema changed
     if needs_recovery {

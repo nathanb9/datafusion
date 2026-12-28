@@ -2151,3 +2151,44 @@ prod 10
 
 statement ok
 drop table leaf_merge_source;
+
+# Both sides of a join can have a column with the same name. Leaf expression
+# pushdown must keep the column the query selected, not the first one with that
+# name.
+
+statement ok
+create table leaf_join_left(id int, s struct<x int>) as values (1, {x: 10}), (2, {x: 20});
+
+statement ok
+create table leaf_join_right(id int, s struct<x int>) as values (1, {x: 91}), (2, {x: 92});
+
+query I?
+select s['x'], s
+from (select l.id, r.s from leaf_join_left l join leaf_join_right r on l.id = r.id) q
+order by 1;
+----
+91 {x: 91}
+92 {x: 92}
+
+query ?
+select s
+from (select l.id, r.s from leaf_join_left l join leaf_join_right r on l.id = r.id) q
+order by s['x'];
+----
+{x: 91}
+{x: 92}
+
+query ?I
+select s, sum(s['x'])
+from (select l.id, r.s from leaf_join_left l join leaf_join_right r on l.id = r.id) q
+group by s
+order by 2;
+----
+{x: 91} 91
+{x: 92} 92
+
+statement ok
+drop table leaf_join_left;
+
+statement ok
+drop table leaf_join_right;
