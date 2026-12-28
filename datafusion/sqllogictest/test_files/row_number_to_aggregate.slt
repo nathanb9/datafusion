@@ -239,6 +239,44 @@ SELECT * FROM (
 1 20 b 1
 2 30 d 1
 
+# A struct field as the partition key. Leaf expression pushdown moves it below
+# the window and aliases the rewritten window expression to keep its name, so
+# the rule has to look through the alias.
+statement ok
+CREATE TABLE structs(s STRUCT<p INT, o INT>) AS VALUES
+  ({p: 1, o: 10}), ({p: 1, o: 20}), ({p: 2, o: 5});
+
+query TT
+EXPLAIN SELECT o FROM (
+  SELECT s['o'] AS o, ROW_NUMBER() OVER (PARTITION BY s['p'] ORDER BY s['o'] DESC) AS rn
+  FROM structs
+) WHERE rn = 1;
+----
+logical_plan
+01)Projection: __datafusion_extracted_3 AS o
+02)--Aggregate: groupBy=[[__datafusion_extracted_1]], aggr=[[first_value(__datafusion_extracted_3) ORDER BY [__datafusion_extracted_2 DESC NULLS FIRST] AS __datafusion_extracted_3]]
+03)----Projection: get_field(structs.s, Utf8("p")) AS __datafusion_extracted_1, get_field(structs.s, Utf8("o")) AS __datafusion_extracted_2, get_field(structs.s, Utf8("o")) AS __datafusion_extracted_3
+04)------TableScan: structs projection=[s]
+physical_plan
+01)ProjectionExec: expr=[__datafusion_extracted_3@1 as o]
+02)--AggregateExec: mode=FinalPartitioned, gby=[__datafusion_extracted_1@0 as __datafusion_extracted_1], aggr=[first_value(__datafusion_extracted_3) ORDER BY [__datafusion_extracted_2 DESC NULLS FIRST] as __datafusion_extracted_3]
+03)----RepartitionExec: partitioning=Hash([__datafusion_extracted_1@0], 4), input_partitions=1
+04)------AggregateExec: mode=Partial, gby=[__datafusion_extracted_1@0 as __datafusion_extracted_1], aggr=[first_value(__datafusion_extracted_3) ORDER BY [__datafusion_extracted_2 DESC NULLS FIRST] as __datafusion_extracted_3]
+05)--------ProjectionExec: expr=[get_field(s@0, p) as __datafusion_extracted_1, get_field(s@0, o) as __datafusion_extracted_2, get_field(s@0, o) as __datafusion_extracted_3]
+06)----------DataSourceExec: partitions=1, partition_sizes=[1]
+
+query I rowsort
+SELECT o FROM (
+  SELECT s['o'] AS o, ROW_NUMBER() OVER (PARTITION BY s['p'] ORDER BY s['o'] DESC) AS rn
+  FROM structs
+) WHERE rn = 1;
+----
+20
+5
+
+statement ok
+DROP TABLE structs;
+
 statement ok
 set datafusion.optimizer.enable_row_number_to_aggregate = false;
 

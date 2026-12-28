@@ -235,7 +235,8 @@ fn validate_window_input(input: &Arc<LogicalPlan>) -> Option<WindowTop1<'_>> {
     }
 
     let window_expr = window.window_expr.first()?;
-    let Expr::WindowFunction(window_function) = window_expr else {
+    // A rewritten window expression is aliased to keep its output name.
+    let Expr::WindowFunction(window_function) = unalias(window_expr) else {
         return None;
     };
 
