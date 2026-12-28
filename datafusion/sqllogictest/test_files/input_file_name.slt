@@ -131,5 +131,17 @@ physical_plan
 03)----FilterExec: __datafusion_extracted_1@0 LIKE %first.parquet, projection=[column1@1]
 04)------DataSourceExec: file_groups={2 groups: [[WORKSPACE_ROOT/datafusion/sqllogictest/test_files/scratch/input_file_name/parquet/first.parquet], [WORKSPACE_ROOT/datafusion/sqllogictest/test_files/scratch/input_file_name/parquet/second.parquet]]}, projection=[input_file_name() as __datafusion_extracted_1, column1], file_type=parquet, sort_order_for_reorder=[column1@1 ASC NULLS LAST]
 
+# A window does not keep `input_file_name()` from reaching the scan.
+query BI rowsort
+SELECT input_file_name() LIKE '%first.parquet', row_number() OVER (ORDER BY column1)
+FROM pq_table
+----
+false 4
+false 5
+false 6
+true 1
+true 2
+true 3
+
 statement ok
 DROP TABLE pq_table;
