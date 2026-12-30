@@ -1,0 +1,67 @@
+--- a/datafusion/datasource/src/memory.rs
++++ b/datafusion/datasource/src/memory.rs
+@@ -1051,6 +1051,7 @@
+     use datafusion_common::assert_batches_eq;
+     use datafusion_common::stats::{ColumnStatistics, Precision};
+     use datafusion_physical_expr::PhysicalSortExpr;
++    use datafusion_physical_expr::expressions::Column;
+     use datafusion_physical_plan::expressions::lit;
+     use datafusion_physical_plan::statistics::{StatisticsArgs, StatisticsContext};
+ 
+@@ -1113,6 +1114,56 @@
+             Some(5),
+             "fetch limit must be preserved after projection pushdown"
+         );
++    }
++
++    /// Regression test for <https://github.com/apache/datafusion/issues/28907>
++    #[test]
++    fn projected_sort_information_follows_column_index() -> Result<()> {
++        let schema = Arc::new(Schema::new(vec![
++            Field::new("k", DataType::Int32, false),
++            Field::new("v", DataType::Int32, false),
++            Field::new("k", DataType::Int32, false),
++        ]));
++        let ordering = |columns: &[(&str, usize)]| {
++            LexOrdering::new(columns.iter().map(|(name, index)| {
++                PhysicalSortExpr::new_default(Arc::new(Column::new(name, *index)))
++            }))
++        };
++        // The data is sorted on the second `k`, then on `v`
++        let source = |projection| -> Result<MemorySourceConfig> {
++            let sorted_on = ordering(&[("k", 2), ("v", 1)]);
++            MemorySourceConfig::try_new(&[vec![]], Arc::clone(&schema), projection)?
++                .try_with_sort_information(sorted_on.into_iter().collect())
++        };
++
++        for (projection, expected) in [
++            (vec![0, 2, 1], ordering(&[("k", 1), ("v", 2)])),
++            // An ordering holds up to its first column that is projected away
++            (vec![0, 2], ordering(&[("k", 1)])),
++            // The other `k` is not sorted
++            (vec![0, 1], None),
++        ] {
++            let expected = expected.into_iter().collect::<Vec<_>>();
++
++            let at_construction = source(Some(projection.clone()))?;
++            assert_eq!(at_construction.sort_information(), expected);
++
++            let projection = ProjectionExprs::from_indices(&projection, &schema);
++            let pushed_down = source(None)?
++                .try_swapping_with_projection(&projection)?
++                .unwrap();
++            let pushed_down = pushed_down.downcast_ref::<MemorySourceConfig>().unwrap();
++            assert_eq!(pushed_down.sort_information(), expected);
++        }
++
++        // Either copy of a column that is selected twice is sorted
++        let twice = source(Some(vec![2, 2]))?;
++        let second = ProjectionExprs::from_indices(&[1], &twice.projected_schema);
++        let pushed_down = twice.try_swapping_with_projection(&second)?.unwrap();
++        let pushed_down = pushed_down.downcast_ref::<MemorySourceConfig>().unwrap();
++        let expected = ordering(&[("k", 0)]).into_iter().collect::<Vec<_>>();
++        assert_eq!(pushed_down.sort_information(), expected);
++        Ok(())
+     }
+ 
+     #[tokio::test]

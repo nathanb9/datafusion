@@ -1,0 +1,44 @@
+name: probe-28907
+on:
+  push:
+    branches: ['scratch/28907-**']
+permissions:
+  contents: read
+jobs:
+  probe:
+    name: probe (${{ matrix.variant }})
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [main, fix]
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    container:
+      image: amd64/rust
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 10
+      - uses: ./.github/actions/setup-builder
+        with:
+          rust-version: stable
+      - name: Restore unfixed memory.rs, keeping only the new test
+        if: matrix.variant == 'main'
+        run: |
+          git checkout c02494ed31c8df187da93443e89402d51fb6dcce -- datafusion/datasource/src/memory.rs
+          git apply .probe/test-only.patch
+          git diff --stat HEAD
+      - name: Format check
+        if: matrix.variant == 'fix'
+        run: rustfmt --edition 2024 --check datafusion/datasource/src/memory.rs
+      - name: MemorySourceConfig unit tests
+        if: always()
+        run: cargo test -p datafusion-datasource --lib memory
+      - name: Probe
+        if: always()
+        env:
+          RUST_BACKTRACE: 0
+        run: cargo test -p datafusion --test probe_28907 -- --nocapture --test-threads=1
+      - name: Timing
+        if: always()
+        run: cargo test --release -p datafusion-datasource --test probe_28907_timing -- --nocapture
