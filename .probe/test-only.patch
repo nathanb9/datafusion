@@ -1,0 +1,53 @@
+--- a/datafusion/datasource/src/memory.rs
++++ b/datafusion/datasource/src/memory.rs
+@@ -1051,6 +1051,7 @@
+     use datafusion_common::assert_batches_eq;
+     use datafusion_common::stats::{ColumnStatistics, Precision};
+     use datafusion_physical_expr::PhysicalSortExpr;
++    use datafusion_physical_expr::expressions::Column;
+     use datafusion_physical_plan::expressions::lit;
+     use datafusion_physical_plan::statistics::{StatisticsArgs, StatisticsContext};
+ 
+@@ -1113,6 +1114,42 @@
+             Some(5),
+             "fetch limit must be preserved after projection pushdown"
+         );
++    }
++
++    /// Regression test for <https://github.com/apache/datafusion/issues/28907>
++    #[test]
++    fn projected_sort_information_follows_column_index() -> Result<()> {
++        let schema = Arc::new(Schema::new(vec![
++            Field::new("k", DataType::Int32, false),
++            Field::new("v", DataType::Int32, false),
++            Field::new("k", DataType::Int32, false),
++        ]));
++        let sorted_on = |index| {
++            let column = Arc::new(Column::new("k", index)) as _;
++            LexOrdering::new([PhysicalSortExpr::new_default(column)])
++        };
++        let source = |projection| -> Result<MemorySourceConfig> {
++            MemorySourceConfig::try_new(&[vec![]], Arc::clone(&schema), projection)?
++                .try_with_sort_information(sorted_on(2).into_iter().collect())
++        };
++
++        // The data is sorted on the second `k`
++        for (projection, expected) in
++            [(vec![0, 2], sorted_on(1)), (vec![0, 1], None)]
++        {
++            let expected = expected.into_iter().collect::<Vec<_>>();
++
++            let at_construction = source(Some(projection.clone()))?;
++            assert_eq!(at_construction.sort_information(), expected);
++
++            let projection = ProjectionExprs::from_indices(&projection, &schema);
++            let pushed_down = source(None)?
++                .try_swapping_with_projection(&projection)?
++                .unwrap();
++            let pushed_down = pushed_down.downcast_ref::<MemorySourceConfig>().unwrap();
++            assert_eq!(pushed_down.sort_information(), expected);
++        }
++        Ok(())
+     }
+ 
+     #[tokio::test]

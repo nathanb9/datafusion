@@ -1,0 +1,48 @@
+name: probe-review-28907
+on:
+  push:
+    branches: ['scratch/28907-review**']
+permissions:
+  contents: read
+jobs:
+  probe:
+    name: review (${{ matrix.variant }})
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [main, fix, alt]
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    container:
+      image: amd64/rust
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 10
+      - uses: ./.github/actions/setup-builder
+        with:
+          rust-version: stable
+      - name: Restore unfixed memory.rs, keeping only the new test
+        if: matrix.variant == 'main'
+        run: |
+          git checkout c02494ed31c8df187da93443e89402d51fb6dcce -- datafusion/datasource/src/memory.rs
+          git apply .probe/test-only.patch
+      - name: Apply per-ordering update_expr alternative
+        if: matrix.variant == 'alt'
+        run: git apply .probe/alt.patch
+      - name: MemorySourceConfig unit tests
+        run: cargo test -p datafusion-datasource --lib memory
+      - name: Review probe
+        if: always()
+        env:
+          RUST_BACKTRACE: 0
+        run: cargo test -p datafusion --test probe_review_28907 -- --nocapture --test-threads=1
+      - name: sqllogictests
+        if: always() && matrix.variant == 'alt'
+        run: cargo test --profile ci -p datafusion-sqllogictest --test sqllogictests
+      - name: Lint the alternative
+        if: always() && matrix.variant == 'alt'
+        run: |
+          rustup component add clippy rustfmt
+          cargo clippy -p datafusion-datasource --all-targets --all-features -- -D warnings
+          cargo fmt -p datafusion-datasource -- --check

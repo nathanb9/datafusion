@@ -1,0 +1,86 @@
+diff --git a/datafusion/datasource/src/memory.rs b/datafusion/datasource/src/memory.rs
+index da15d9ea7..bd253b333 100644
+--- a/datafusion/datasource/src/memory.rs
++++ b/datafusion/datasource/src/memory.rs
+@@ -20,10 +20,9 @@ use datafusion_common::{
+     Result, ScalarValue, assert_or_internal_err, plan_err, project_schema,
+ };
+ use datafusion_execution::TaskContext;
+-use datafusion_physical_expr::equivalence::OrderingEquivalenceClass;
+-use datafusion_physical_expr::projection::{ProjectionExprs, ProjectionMapping};
++use datafusion_physical_expr::projection::{ProjectionExpr, ProjectionExprs, update_expr};
+ use datafusion_physical_expr::utils::collect_columns;
+-use datafusion_physical_expr::{EquivalenceProperties, LexOrdering};
++use datafusion_physical_expr::{EquivalenceProperties, LexOrdering, PhysicalSortExpr};
+ use datafusion_physical_plan::memory::MemoryStream;
+ use datafusion_physical_plan::projection::{
+     all_alias_free_columns, new_projections_for_columns,
+@@ -40,20 +39,24 @@ use futures::StreamExt;
+ use itertools::Itertools;
+ use tokio::sync::RwLock;
+ 
+-/// Rewrites orderings on `input_schema` in terms of the outputs of `mapping`,
+-/// which identifies columns by index because their names can repeat.
++/// Keeps the leading prefix of each ordering that survives `projection`,
++/// matching columns by index because their names can repeat.
+ fn project_sort_information(
+-    sort_information: Vec<LexOrdering>,
+-    input_schema: &SchemaRef,
+-    mapping: &ProjectionMapping,
+-    output_schema: &SchemaRef,
+-) -> Vec<LexOrdering> {
+-    let eq_properties = EquivalenceProperties::new_with_orderings(
+-        Arc::clone(input_schema),
+-        sort_information,
+-    )
+-    .project(mapping, Arc::clone(output_schema));
+-    OrderingEquivalenceClass::from(eq_properties).into()
++    sort_information: &[LexOrdering],
++    projection: &[ProjectionExpr],
++) -> Result<Vec<LexOrdering>> {
++    let mut result = Vec::with_capacity(sort_information.len());
++    for ordering in sort_information {
++        let mut projected = Vec::with_capacity(ordering.len());
++        for sort_expr in ordering.iter() {
++            let Some(expr) = update_expr(&sort_expr.expr, projection, false)? else {
++                break;
++            };
++            projected.push(PhysicalSortExpr::new(expr, sort_expr.options));
++        }
++        result.extend(LexOrdering::new(projected));
++    }
++    Ok(result)
+ }
+ 
+ /// Data source configuration for reading in-memory batches of data
+@@ -256,11 +259,9 @@ impl DataSource for MemorySourceConfig {
+                     new_source.projection = Some(new_projections);
+                     // Project sort information to match the new projection
+                     new_source.sort_information = project_sort_information(
+-                        new_source.sort_information,
+-                        &self.projected_schema,
+-                        &projection.projection_mapping(&self.projected_schema)?,
+-                        &projected_schema,
+-                    );
++                        &self.sort_information,
++                        projection.as_ref(),
++                    )?;
+                     new_source.projected_schema = projected_schema;
+                     Ok(Arc::new(new_source) as Arc<dyn DataSource>)
+                 })
+@@ -524,12 +525,9 @@ impl MemorySourceConfig {
+ 
+         // If there is a projection on the source, we also need to project orderings
+         if let Some(projection) = &self.projection {
+-            sort_information = project_sort_information(
+-                sort_information,
+-                &self.schema,
+-                &ProjectionMapping::from_indices(projection, &self.schema)?,
+-                &self.projected_schema,
+-            );
++            let exprs = ProjectionExprs::from_indices(projection, &self.schema);
++            sort_information =
++                project_sort_information(&sort_information, exprs.as_ref())?;
+         }
+ 
+         self.sort_information = sort_information;
