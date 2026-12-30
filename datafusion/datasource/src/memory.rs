@@ -20,10 +20,9 @@ use datafusion_common::{
     Result, ScalarValue, assert_or_internal_err, plan_err, project_schema,
 };
 use datafusion_execution::TaskContext;
-use datafusion_physical_expr::equivalence::project_orderings;
-use datafusion_physical_expr::projection::ProjectionExprs;
+use datafusion_physical_expr::projection::{ProjectionExprs, update_expr};
 use datafusion_physical_expr::utils::collect_columns;
-use datafusion_physical_expr::{EquivalenceProperties, LexOrdering};
+use datafusion_physical_expr::{EquivalenceProperties, LexOrdering, PhysicalSortExpr};
 use datafusion_physical_plan::memory::MemoryStream;
 use datafusion_physical_plan::projection::{
     all_alias_free_columns, new_projections_for_columns,
@@ -39,6 +38,35 @@ use datafusion_physical_plan::execution_plan::SchedulingType;
 use futures::StreamExt;
 use itertools::Itertools;
 use tokio::sync::RwLock;
+
+/// Moves orderings from the columns selected by `input`, or from the schema's own
+/// columns if `None`, to the columns selected by `output`. Each ordering is kept
+/// up to the first column that `output` does not select.
+///
+/// Columns are compared by their index in the schema, as names can repeat and a
+/// column can be selected twice.
+fn project_sort_information(
+    sort_information: &[LexOrdering],
+    input: Option<&ProjectionExprs>,
+    output: &ProjectionExprs,
+) -> Result<Vec<LexOrdering>> {
+    let mut projected = Vec::with_capacity(sort_information.len());
+    for ordering in sort_information {
+        let mut sort_exprs = Vec::with_capacity(ordering.len());
+        for PhysicalSortExpr { expr, options } in ordering.iter() {
+            let expr = match input {
+                Some(input) => input.unproject_expr(expr)?,
+                None => Arc::clone(expr),
+            };
+            let Some(expr) = update_expr(&expr, output.as_ref(), false)? else {
+                break;
+            };
+            sort_exprs.push(PhysicalSortExpr::new(expr, *options));
+        }
+        projected.extend(LexOrdering::new(sort_exprs));
+    }
+    Ok(projected)
+}
 
 /// Data source configuration for reading in-memory batches of data
 #[derive(Clone, Debug)]
@@ -226,25 +254,31 @@ impl DataSource for MemorySourceConfig {
         all_alias_free_columns(exprs.as_slice())
             .then(|| {
                 let all_projections = (0..self.schema.fields().len()).collect();
-                let new_projections = new_projections_for_columns(
-                    &exprs,
-                    self.projection().as_ref().unwrap_or(&all_projections),
-                );
+                let current_projections =
+                    self.projection().as_ref().unwrap_or(&all_projections);
+                let new_projections =
+                    new_projections_for_columns(&exprs, current_projections);
                 let projected_schema =
                     project_schema(&self.schema, Some(&new_projections));
 
-                projected_schema.map(|projected_schema| {
+                projected_schema.and_then(|projected_schema| {
                     // Clone self to preserve all metadata (fetch, sort_information,
                     // show_sizes, etc.) then update only the projection-related fields.
                     let mut new_source = self.clone();
+                    // Project sort information to match the new projection
+                    if !self.sort_information.is_empty() {
+                        let select = |indices: &[usize]| {
+                            ProjectionExprs::from_indices(indices, &self.schema)
+                        };
+                        new_source.sort_information = project_sort_information(
+                            &self.sort_information,
+                            Some(&select(current_projections)),
+                            &select(&new_projections),
+                        )?;
+                    }
                     new_source.projection = Some(new_projections);
                     new_source.projected_schema = projected_schema;
-                    // Project sort information to match the new projection
-                    new_source.sort_information = project_orderings(
-                        &new_source.sort_information,
-                        &new_source.projected_schema,
-                    );
-                    Arc::new(new_source) as Arc<dyn DataSource>
+                    Ok(Arc::new(new_source) as Arc<dyn DataSource>)
                 })
             })
             .transpose()
@@ -505,9 +539,10 @@ impl MemorySourceConfig {
         Self::validate_sort_information(&sort_information, &self.schema, "original")?;
 
         // If there is a projection on the source, we also need to project orderings
-        if self.projection.is_some() {
+        if let Some(projection) = &self.projection {
+            let projection = ProjectionExprs::from_indices(projection, &self.schema);
             sort_information =
-                project_orderings(&sort_information, &self.projected_schema);
+                project_sort_information(&sort_information, None, &projection)?;
         }
 
         self.sort_information = sort_information;
@@ -1051,6 +1086,7 @@ mod tests {
     use datafusion_common::assert_batches_eq;
     use datafusion_common::stats::{ColumnStatistics, Precision};
     use datafusion_physical_expr::PhysicalSortExpr;
+    use datafusion_physical_expr::expressions::Column;
     use datafusion_physical_plan::expressions::lit;
     use datafusion_physical_plan::statistics::{StatisticsArgs, StatisticsContext};
 
@@ -1113,6 +1149,56 @@ mod tests {
             Some(5),
             "fetch limit must be preserved after projection pushdown"
         );
+    }
+
+    /// Regression test for <https://github.com/apache/datafusion/issues/28907>
+    #[test]
+    fn projected_sort_information_follows_column_index() -> Result<()> {
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("k", DataType::Int32, false),
+            Field::new("v", DataType::Int32, false),
+            Field::new("k", DataType::Int32, false),
+        ]));
+        let ordering = |columns: &[(&str, usize)]| {
+            LexOrdering::new(columns.iter().map(|(name, index)| {
+                PhysicalSortExpr::new_default(Arc::new(Column::new(name, *index)))
+            }))
+        };
+        // The data is sorted on the second `k`, then on `v`
+        let source = |projection| -> Result<MemorySourceConfig> {
+            let sorted_on = ordering(&[("k", 2), ("v", 1)]);
+            MemorySourceConfig::try_new(&[vec![]], Arc::clone(&schema), projection)?
+                .try_with_sort_information(sorted_on.into_iter().collect())
+        };
+
+        for (projection, expected) in [
+            (vec![0, 2, 1], ordering(&[("k", 1), ("v", 2)])),
+            // An ordering holds up to its first column that is projected away
+            (vec![0, 2], ordering(&[("k", 1)])),
+            // The other `k` is not sorted
+            (vec![0, 1], None),
+        ] {
+            let expected = expected.into_iter().collect::<Vec<_>>();
+
+            let at_construction = source(Some(projection.clone()))?;
+            assert_eq!(at_construction.sort_information(), expected);
+
+            let projection = ProjectionExprs::from_indices(&projection, &schema);
+            let pushed_down = source(None)?
+                .try_swapping_with_projection(&projection)?
+                .unwrap();
+            let pushed_down = pushed_down.downcast_ref::<MemorySourceConfig>().unwrap();
+            assert_eq!(pushed_down.sort_information(), expected);
+        }
+
+        // Either copy of a column that is selected twice is sorted
+        let twice = source(Some(vec![2, 2]))?;
+        let second = ProjectionExprs::from_indices(&[1], &twice.projected_schema);
+        let pushed_down = twice.try_swapping_with_projection(&second)?.unwrap();
+        let pushed_down = pushed_down.downcast_ref::<MemorySourceConfig>().unwrap();
+        let expected = ordering(&[("k", 0)]).into_iter().collect::<Vec<_>>();
+        assert_eq!(pushed_down.sort_information(), expected);
+        Ok(())
     }
 
     #[tokio::test]
