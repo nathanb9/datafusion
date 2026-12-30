@@ -20,8 +20,8 @@ use datafusion_common::{
     Result, ScalarValue, assert_or_internal_err, plan_err, project_schema,
 };
 use datafusion_execution::TaskContext;
-use datafusion_physical_expr::equivalence::project_orderings;
-use datafusion_physical_expr::projection::ProjectionExprs;
+use datafusion_physical_expr::equivalence::OrderingEquivalenceClass;
+use datafusion_physical_expr::projection::{ProjectionExprs, ProjectionMapping};
 use datafusion_physical_expr::utils::collect_columns;
 use datafusion_physical_expr::{EquivalenceProperties, LexOrdering};
 use datafusion_physical_plan::memory::MemoryStream;
@@ -39,6 +39,22 @@ use datafusion_physical_plan::execution_plan::SchedulingType;
 use futures::StreamExt;
 use itertools::Itertools;
 use tokio::sync::RwLock;
+
+/// Rewrites orderings on `input_schema` in terms of the outputs of `mapping`,
+/// which identifies columns by index because their names can repeat.
+fn project_sort_information(
+    sort_information: Vec<LexOrdering>,
+    input_schema: &SchemaRef,
+    mapping: &ProjectionMapping,
+    output_schema: &SchemaRef,
+) -> Vec<LexOrdering> {
+    let eq_properties = EquivalenceProperties::new_with_orderings(
+        Arc::clone(input_schema),
+        sort_information,
+    )
+    .project(mapping, Arc::clone(output_schema));
+    OrderingEquivalenceClass::from(eq_properties).into()
+}
 
 /// Data source configuration for reading in-memory batches of data
 #[derive(Clone, Debug)]
@@ -233,18 +249,20 @@ impl DataSource for MemorySourceConfig {
                 let projected_schema =
                     project_schema(&self.schema, Some(&new_projections));
 
-                projected_schema.map(|projected_schema| {
+                projected_schema.and_then(|projected_schema| {
                     // Clone self to preserve all metadata (fetch, sort_information,
                     // show_sizes, etc.) then update only the projection-related fields.
                     let mut new_source = self.clone();
                     new_source.projection = Some(new_projections);
-                    new_source.projected_schema = projected_schema;
                     // Project sort information to match the new projection
-                    new_source.sort_information = project_orderings(
-                        &new_source.sort_information,
-                        &new_source.projected_schema,
+                    new_source.sort_information = project_sort_information(
+                        new_source.sort_information,
+                        &self.projected_schema,
+                        &projection.projection_mapping(&self.projected_schema)?,
+                        &projected_schema,
                     );
-                    Arc::new(new_source) as Arc<dyn DataSource>
+                    new_source.projected_schema = projected_schema;
+                    Ok(Arc::new(new_source) as Arc<dyn DataSource>)
                 })
             })
             .transpose()
@@ -505,9 +523,13 @@ impl MemorySourceConfig {
         Self::validate_sort_information(&sort_information, &self.schema, "original")?;
 
         // If there is a projection on the source, we also need to project orderings
-        if self.projection.is_some() {
-            sort_information =
-                project_orderings(&sort_information, &self.projected_schema);
+        if let Some(projection) = &self.projection {
+            sort_information = project_sort_information(
+                sort_information,
+                &self.schema,
+                &ProjectionMapping::from_indices(projection, &self.schema)?,
+                &self.projected_schema,
+            );
         }
 
         self.sort_information = sort_information;
@@ -1051,6 +1073,7 @@ mod tests {
     use datafusion_common::assert_batches_eq;
     use datafusion_common::stats::{ColumnStatistics, Precision};
     use datafusion_physical_expr::PhysicalSortExpr;
+    use datafusion_physical_expr::expressions::Column;
     use datafusion_physical_plan::expressions::lit;
     use datafusion_physical_plan::statistics::{StatisticsArgs, StatisticsContext};
 
@@ -1113,6 +1136,42 @@ mod tests {
             Some(5),
             "fetch limit must be preserved after projection pushdown"
         );
+    }
+
+    /// Regression test for <https://github.com/apache/datafusion/issues/28907>
+    #[test]
+    fn projected_sort_information_follows_column_index() -> Result<()> {
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("k", DataType::Int32, false),
+            Field::new("v", DataType::Int32, false),
+            Field::new("k", DataType::Int32, false),
+        ]));
+        let sorted_on = |index| {
+            let column = Arc::new(Column::new("k", index)) as _;
+            LexOrdering::new([PhysicalSortExpr::new_default(column)])
+        };
+        let source = |projection| -> Result<MemorySourceConfig> {
+            MemorySourceConfig::try_new(&[vec![]], Arc::clone(&schema), projection)?
+                .try_with_sort_information(sorted_on(2).into_iter().collect())
+        };
+
+        // The data is sorted on the second `k`
+        for (projection, expected) in
+            [(vec![0, 2], sorted_on(1)), (vec![0, 1], None)]
+        {
+            let expected = expected.into_iter().collect::<Vec<_>>();
+
+            let at_construction = source(Some(projection.clone()))?;
+            assert_eq!(at_construction.sort_information(), expected);
+
+            let projection = ProjectionExprs::from_indices(&projection, &schema);
+            let pushed_down = source(None)?
+                .try_swapping_with_projection(&projection)?
+                .unwrap();
+            let pushed_down = pushed_down.downcast_ref::<MemorySourceConfig>().unwrap();
+            assert_eq!(pushed_down.sort_information(), expected);
+        }
+        Ok(())
     }
 
     #[tokio::test]
