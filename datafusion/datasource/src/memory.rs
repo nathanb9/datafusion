@@ -1191,13 +1191,43 @@ mod tests {
             assert_eq!(pushed_down.sort_information(), expected);
         }
 
-        // Either copy of a column that is selected twice is sorted
+        // A column selected twice stays sorted when only its second copy is kept
         let twice = source(Some(vec![2, 2]))?;
         let second = ProjectionExprs::from_indices(&[1], &twice.projected_schema);
         let pushed_down = twice.try_swapping_with_projection(&second)?.unwrap();
         let pushed_down = pushed_down.downcast_ref::<MemorySourceConfig>().unwrap();
         let expected = ordering(&[("k", 0)]).into_iter().collect::<Vec<_>>();
         assert_eq!(pushed_down.sort_information(), expected);
+        Ok(())
+    }
+
+    /// Each declared ordering is projected on its own: merging them would
+    /// derive `[d, b, c]`, which neither of them implies
+    #[test]
+    fn projected_sort_information_keeps_orderings_apart() -> Result<()> {
+        let schema = Arc::new(Schema::new(
+            ["a", "b", "c", "d", "e"]
+                .map(|name| Field::new(name, DataType::Int32, false))
+                .to_vec(),
+        ));
+        let ordering = |names: &[&str]| {
+            LexOrdering::new(names.iter().map(|name| {
+                let column = datafusion_physical_plan::expressions::col(name, &schema);
+                PhysicalSortExpr::new_default(column.unwrap())
+            }))
+            .unwrap()
+        };
+        let projection = Some(vec![0, 1, 2, 3]);
+        let source =
+            MemorySourceConfig::try_new(&[vec![]], Arc::clone(&schema), projection)?
+                .try_with_sort_information(vec![
+                    ordering(&["a", "b", "c"]),
+                    ordering(&["d", "b", "e"]),
+                ])?;
+        assert_eq!(
+            source.sort_information(),
+            vec![ordering(&["a", "b", "c"]), ordering(&["d", "b"])]
+        );
         Ok(())
     }
 
