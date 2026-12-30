@@ -1,0 +1,25 @@
+diff --git a/datafusion/datasource/src/memory.rs b/datafusion/datasource/src/memory.rs
+index 4bbe75cd3..ac1af2bec 100644
+--- a/datafusion/datasource/src/memory.rs
++++ b/datafusion/datasource/src/memory.rs
+@@ -266,16 +266,11 @@ impl DataSource for MemorySourceConfig {
+                     // show_sizes, etc.) then update only the projection-related fields.
+                     let mut new_source = self.clone();
+                     // Project sort information to match the new projection
+-                    if !self.sort_information.is_empty() {
+-                        let select = |indices: &[usize]| {
+-                            ProjectionExprs::from_indices(indices, &self.schema)
+-                        };
+-                        new_source.sort_information = project_sort_information(
++                    new_source.sort_information =
++                        datafusion_physical_expr::equivalence::project_orderings(
+                             &self.sort_information,
+-                            Some(&select(current_projections)),
+-                            &select(&new_projections),
+-                        )?;
+-                    }
++                            &projected_schema,
++                        );
+                     new_source.projection = Some(new_projections);
+                     new_source.projected_schema = projected_schema;
+                     Ok(Arc::new(new_source) as Arc<dyn DataSource>)
