@@ -1,0 +1,40 @@
+diff --git a/datafusion/datasource/src/memory.rs b/datafusion/datasource/src/memory.rs
+index 150cea040..c671fff13 100644
+--- a/datafusion/datasource/src/memory.rs
++++ b/datafusion/datasource/src/memory.rs
+@@ -1177,6 +1177,35 @@ mod tests {
+         Ok(())
+     }
+ 
++    /// Each declared ordering is projected on its own: merging them would
++    /// derive `[d, b, c]`, which neither of them implies
++    #[test]
++    fn projected_sort_information_keeps_orderings_apart() -> Result<()> {
++        let schema = Arc::new(Schema::new(
++            ["a", "b", "c", "d", "e"]
++                .map(|name| Field::new(name, DataType::Int32, false))
++                .to_vec(),
++        ));
++        let ordering = |names: &[&str]| {
++            LexOrdering::new(names.iter().map(|name| {
++                let column = datafusion_physical_plan::expressions::col(name, &schema);
++                PhysicalSortExpr::new_default(column.unwrap())
++            }))
++            .unwrap()
++        };
++        let source =
++            MemorySourceConfig::try_new(&[vec![]], Arc::clone(&schema), Some(vec![0, 1, 2, 3]))?
++                .try_with_sort_information(vec![
++                    ordering(&["a", "b", "c"]),
++                    ordering(&["d", "b", "e"]),
++                ])?;
++        assert_eq!(
++            source.sort_information(),
++            vec![ordering(&["a", "b", "c"]), ordering(&["d", "b"])]
++        );
++        Ok(())
++    }
++
+     #[tokio::test]
+     async fn values_empty_case() -> Result<()> {
+         let schema = aggr_test_schema();

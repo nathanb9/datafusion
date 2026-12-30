@@ -1,0 +1,69 @@
+name: probe-review-28907
+on:
+  push:
+    branches: ['scratch/28907-review**']
+permissions:
+  contents: read
+jobs:
+  probe:
+    name: review (19039f1ab)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    container:
+      image: amd64/rust
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 10
+      - uses: ./.github/actions/setup-builder
+        with:
+          rust-version: stable
+      - name: MemorySourceConfig unit tests
+        run: cargo test -p datafusion-datasource --lib memory
+      - name: Review probe
+        if: always()
+        env:
+          RUST_BACKTRACE: 0
+        run: cargo test -p datafusion --test probe_review_28907 -- --nocapture --test-threads=1
+      - name: Lint
+        if: always()
+        run: |
+          rustup component add clippy rustfmt
+          rustfmt --edition 2024 --check datafusion/datasource/src/memory.rs
+          cargo clippy -p datafusion-datasource --all-targets --all-features -- -D warnings
+  mutations:
+    name: regression test mutations
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    container:
+      image: amd64/rust
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 10
+      - uses: ./.github/actions/setup-builder
+        with:
+          rust-version: stable
+      - name: Which broken versions do the tests catch?
+        shell: bash
+        env:
+          RUST_BACKTRACE: 0
+        run: |
+          set +e
+          F=datafusion/datasource/src/memory.rs
+          check() {
+            cargo test -p datafusion-datasource --lib memory::tests::projected_sort_information > out.txt 2>&1
+            code=$?
+            grep -E "^test memory|test result|^error" out.txt
+            echo "MUTATION-RESULT $1 exit=$code"
+            git checkout -q -- $F
+          }
+          check new-fix
+          git apply .probe/m1-construction.patch && check m1-construction-name-based
+          git apply .probe/m2-pushdown.patch && check m2-pushdown-name-based
+          awk '/^mod tests \{/{exit} {print}' .probe/memory-eqp.rs > m3.rs
+          awk '/^mod tests \{/{p=1} p' $F >> m3.rs
+          cp m3.rs $F && check m3-equivalence-properties-current-test
+          cp m3.rs $F && git apply .probe/extra-test.patch && check m3-equivalence-properties-extra-test
+          git apply .probe/extra-test.patch && check new-fix-extra-test
+          git show c02494ed31c8df187da93443e89402d51fb6dcce:$F > $F && git apply .probe/extra-test.patch && check main-extra-test

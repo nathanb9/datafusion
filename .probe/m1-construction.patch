@@ -1,0 +1,18 @@
+diff --git a/datafusion/datasource/src/memory.rs b/datafusion/datasource/src/memory.rs
+index 150cea040..0eda70a47 100644
+--- a/datafusion/datasource/src/memory.rs
++++ b/datafusion/datasource/src/memory.rs
+@@ -525,8 +525,11 @@ impl MemorySourceConfig {
+ 
+         // If there is a projection on the source, we also need to project orderings
+         if let Some(projection) = &self.projection {
+-            let projection = ProjectionExprs::from_indices(projection, &self.schema);
+-            sort_information = project_sort_information(&sort_information, &projection)?;
++            let _ = projection;
++            sort_information = datafusion_physical_expr::equivalence::project_orderings(
++                &sort_information,
++                &self.projected_schema,
++            );
+         }
+ 
+         self.sort_information = sort_information;

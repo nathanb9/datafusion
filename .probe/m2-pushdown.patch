@@ -1,0 +1,16 @@
+diff --git a/datafusion/datasource/src/memory.rs b/datafusion/datasource/src/memory.rs
+index 150cea040..881708f3e 100644
+--- a/datafusion/datasource/src/memory.rs
++++ b/datafusion/datasource/src/memory.rs
+@@ -262,7 +262,10 @@ impl DataSource for MemorySourceConfig {
+                     new_source.projected_schema = projected_schema;
+                     // Project sort information to match the new projection
+                     new_source.sort_information =
+-                        project_sort_information(&self.sort_information, projection)?;
++                        datafusion_physical_expr::equivalence::project_orderings(
++                            &self.sort_information,
++                            &new_source.projected_schema,
++                        );
+                     Ok(Arc::new(new_source) as Arc<dyn DataSource>)
+                 })
+             })
